@@ -1,0 +1,136 @@
+title: Jaffle Games Portfolio Pulse
+source: games
+width: 1440
+notes: Monthly active players, net revenue by title, and revenue streams. Revenue and MAU are shown through July 2026; August is partial in the source extracts.
+
+queries:
+  monthly_active_players:
+    sql: |
+      SELECT
+        CAST(DATE_TRUNC('month', s.session_start_at) AS DATE) AS month,
+        t.title_name,
+        COUNT(DISTINCT s.player_id) AS mau
+      FROM play_sessions AS s
+      JOIN titles AS t USING (title_id)
+      WHERE s.session_start_at >= TIMESTAMP '2025-08-01'
+        AND s.session_start_at < TIMESTAMP '2026-08-01'
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    formats:
+      mau: integer
+
+  net_revenue_by_stream:
+    sql: |
+      WITH normalized AS (
+        SELECT
+          CAST(DATE_TRUNC('month', TIMEZONE('America/New_York', transaction_at)) AS DATE) AS month,
+          CASE transaction_type
+            WHEN 'premium_purchase' THEN 'Premium'
+            WHEN 'iap' THEN 'IAP'
+            WHEN 'season_pass' THEN 'Season Pass'
+            WHEN 'dlc' THEN 'DLC'
+            WHEN 'refund' THEN 'Refunds'
+            WHEN 'chargeback' THEN 'Chargebacks'
+          END AS revenue_stream,
+          CASE WHEN transaction_type IN ('refund', 'chargeback') THEN -1 ELSE 1 END
+            * (gross_amount_usd - platform_fee_usd) AS net_revenue
+        FROM transactions
+      )
+      SELECT month, revenue_stream, SUM(net_revenue) AS net_revenue
+      FROM normalized
+      WHERE month >= DATE '2025-08-01' AND month < DATE '2026-08-01'
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    formats:
+      net_revenue: currency
+
+  latest_month_revenue_by_title:
+    sql: |
+      WITH normalized AS (
+        SELECT
+          title_id,
+          CAST(DATE_TRUNC('month', TIMEZONE('America/New_York', transaction_at)) AS DATE) AS month,
+          CASE WHEN transaction_type IN ('refund', 'chargeback') THEN -1 ELSE 1 END
+            * (gross_amount_usd - platform_fee_usd) AS net_revenue
+        FROM transactions
+      )
+      SELECT t.title_name, COALESCE(SUM(n.net_revenue), 0) AS net_revenue
+      FROM titles AS t
+      LEFT JOIN normalized AS n
+        ON t.title_id = n.title_id
+       AND n.month = DATE '2026-07-01'
+      GROUP BY 1
+      ORDER BY net_revenue DESC, title_name
+    formats:
+      net_revenue: currency
+
+  july_headlines:
+    sql: |
+      WITH active AS (
+        SELECT COUNT(DISTINCT player_id) AS mau
+        FROM play_sessions
+        WHERE session_start_at >= TIMESTAMP '2026-07-01'
+          AND session_start_at < TIMESTAMP '2026-08-01'
+      ), revenue AS (
+        SELECT SUM(
+          CASE WHEN transaction_type IN ('refund', 'chargeback') THEN -1 ELSE 1 END
+          * (gross_amount_usd - platform_fee_usd)
+        ) AS net_revenue
+        FROM transactions
+        WHERE TIMEZONE('America/New_York', transaction_at) >= TIMESTAMPTZ '2026-07-01 00:00:00+00'
+          AND TIMEZONE('America/New_York', transaction_at) < TIMESTAMPTZ '2026-08-01 00:00:00+00'
+      )
+      SELECT active.mau, revenue.net_revenue FROM active CROSS JOIN revenue
+    formats:
+      mau: integer
+      net_revenue: currency
+
+charts:
+  july_net_revenue:
+    query: july_headlines
+    type: kpi
+    value: net_revenue
+    label: Net Revenue · July 2026
+
+  july_mau:
+    query: july_headlines
+    type: kpi
+    value: mau
+    label: Monthly Active Players · July 2026
+
+  mau_by_title:
+    query: monthly_active_players
+    type: line
+    title: Monthly Active Players by Title
+    subtitle: Distinct players with at least one session in the month
+    x: month
+    y: mau
+    color: title_name
+    tooltip: [mau]
+
+  stream_revenue:
+    query: net_revenue_by_stream
+    type: area
+    title: Net Revenue by Stream
+    subtitle: USD after storefront fees; refunds and chargebacks reduce proceeds
+    x: month
+    y: net_revenue
+    color: revenue_stream
+    style:
+      key:
+        type: legend
+
+  title_revenue:
+    query: latest_month_revenue_by_title
+    type: bar
+    title: July Net Revenue by Title
+    x: title_name
+    y: net_revenue
+
+rows:
+  - cols:
+      - july_net_revenue
+      - july_mau
+  - mau_by_title
+  - stream_revenue
+  - title_revenue

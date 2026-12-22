@@ -1,0 +1,144 @@
+title: Growth Retention and Release Health
+source: games
+width: 1440
+notes: D1 retention means a session on calendar day 1 after registration; D7 means any session during days 1–7. Release health compares sessions in the seven days before and after each release; overlapping release windows can include a session more than once.
+
+queries:
+  cohort_retention:
+    sql: |
+      SELECT
+        CAST(DATE_TRUNC('month', p.registered_at) AS DATE) AS cohort_month,
+        p.acquisition_channel,
+        COUNT(DISTINCT p.player_id) AS cohort_players,
+        COUNT(DISTINCT CASE
+          WHEN DATE_DIFF('day', CAST(p.registered_at AS DATE), CAST(s.session_start_at AS DATE)) = 1
+          THEN p.player_id END) * 1.0 / COUNT(DISTINCT p.player_id) AS d1_retention_rate,
+        COUNT(DISTINCT CASE
+          WHEN DATE_DIFF('day', CAST(p.registered_at AS DATE), CAST(s.session_start_at AS DATE)) BETWEEN 1 AND 7
+          THEN p.player_id END) * 1.0 / COUNT(DISTINCT p.player_id) AS d7_retention_rate
+      FROM players AS p
+      LEFT JOIN play_sessions AS s USING (player_id)
+      WHERE p.acquisition_channel IN ('organic', 'paid_social')
+        AND p.registered_at >= TIMESTAMP '2025-08-01'
+        AND p.registered_at < TIMESTAMP '2026-07-29'
+      GROUP BY 1, 2
+      ORDER BY 1, 2
+    formats:
+      cohort_players: integer
+      d1_retention_rate: percent
+      d7_retention_rate: percent
+
+  release_daily_health:
+    sql: |
+      WITH release_sessions AS (
+        SELECT
+          r.release_id,
+          FLOOR(DATE_DIFF('second', r.released_at, s.session_start_at) / 86400.0) AS relative_day,
+          s.crashed_flag,
+          s.duration_seconds
+        FROM releases AS r
+        JOIN play_sessions AS s
+          ON r.title_id = s.title_id
+         AND s.session_start_at >= r.released_at - INTERVAL '7 days'
+         AND s.session_start_at < r.released_at + INTERVAL '7 days'
+      )
+      SELECT
+        relative_day,
+        COUNT(*) AS sessions,
+        COUNT(DISTINCT release_id) AS releases,
+        AVG(CASE WHEN crashed_flag THEN 1.0 ELSE 0.0 END) AS crash_rate_pct,
+        MEDIAN(duration_seconds) / 60.0 AS median_session_minutes
+      FROM release_sessions
+      GROUP BY 1
+      ORDER BY 1
+    formats:
+      sessions: integer
+      releases: integer
+      crash_rate_pct: percent
+      median_session_minutes: number_full
+
+  release_comparison:
+    sql: |
+      WITH release_sessions AS (
+        SELECT
+          r.release_id,
+          t.title_name,
+          r.app_version,
+          CAST(r.released_at AS DATE) AS release_date,
+          FLOOR(DATE_DIFF('second', r.released_at, s.session_start_at) / 86400.0) AS relative_day,
+          s.crashed_flag,
+          s.duration_seconds
+        FROM releases AS r
+        JOIN titles AS t USING (title_id)
+        LEFT JOIN play_sessions AS s
+          ON r.title_id = s.title_id
+         AND s.session_start_at >= r.released_at - INTERVAL '7 days'
+         AND s.session_start_at < r.released_at + INTERVAL '7 days'
+      )
+      SELECT
+        release_id,
+        title_name,
+        app_version,
+        release_date,
+        COUNT(*) FILTER (WHERE relative_day < 0) AS sessions_before,
+        COUNT(*) FILTER (WHERE relative_day >= 0) AS sessions_after,
+        AVG(CASE WHEN relative_day < 0 AND crashed_flag THEN 1.0
+          WHEN relative_day < 0 THEN 0.0 END) AS crash_rate_before_pct,
+        AVG(CASE WHEN relative_day >= 0 AND crashed_flag THEN 1.0
+          WHEN relative_day >= 0 THEN 0.0 END) AS crash_rate_after_pct,
+        MEDIAN(CASE WHEN relative_day < 0 THEN duration_seconds END) / 60.0 AS median_minutes_before,
+        MEDIAN(CASE WHEN relative_day >= 0 THEN duration_seconds END) / 60.0 AS median_minutes_after
+      FROM release_sessions
+      GROUP BY 1, 2, 3, 4
+      ORDER BY release_date DESC
+    formats:
+      sessions_before: integer
+      sessions_after: integer
+      crash_rate_before_pct: percent
+      crash_rate_after_pct: percent
+      median_minutes_before: number_full
+      median_minutes_after: number_full
+
+charts:
+  retention_by_channel:
+    query: cohort_retention
+    type: line
+    title: Retention by Acquisition Channel
+    subtitle: Monthly player cohorts; D7 is return within the first seven days
+    x: cohort_month
+    y: [d1_retention_rate, d7_retention_rate]
+    color: acquisition_channel
+    tooltip: [cohort_players]
+    field_labels:
+      d1_retention_rate: D1 retention
+      d7_retention_rate: D7 retention
+
+  crashes_around_release:
+    query: release_daily_health
+    type: line
+    title: Crash Rate Around Releases
+    subtitle: Seven-day windows; day 0 is the first 24 hours after release
+    x: relative_day
+    y: crash_rate_pct
+    tooltip: [sessions, releases]
+
+  engagement_around_release:
+    query: release_daily_health
+    type: line
+    title: Median Session Duration Around Releases
+    subtitle: Median session duration among sessions in each release-relative day
+    x: relative_day
+    y: median_session_minutes
+    tooltip: [sessions, releases]
+
+  release_detail:
+    query: release_comparison
+    type: table
+    title: Per-Release Before-and-After Detail
+
+rows:
+  - retention_by_channel
+  - cols:
+      - crashes_around_release
+      - engagement_around_release
+  - release_detail

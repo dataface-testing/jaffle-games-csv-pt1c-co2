@@ -1,0 +1,135 @@
+title: IAP Monetization and Payer Concentration
+source: games
+width: 1440
+notes: In-app purchase proceeds after storefront fees through July 2026. Dedicated refund and chargeback rows are shown separately on the portfolio board because the extracts do not identify their original revenue stream.
+
+queries:
+  monthly_iap:
+    sql: |
+      SELECT
+        CAST(DATE_TRUNC('month', TIMEZONE('America/New_York', transaction_at)) AS DATE) AS month,
+        SUM(gross_amount_usd - platform_fee_usd) AS net_iap_revenue
+      FROM transactions
+      WHERE transaction_type = 'iap'
+        AND TIMEZONE('America/New_York', transaction_at) >= TIMESTAMPTZ '2025-08-01 00:00:00+00'
+        AND TIMEZONE('America/New_York', transaction_at) < TIMESTAMPTZ '2026-08-01 00:00:00+00'
+      GROUP BY 1
+      ORDER BY 1
+    formats:
+      net_iap_revenue: currency
+
+  iap_by_title:
+    sql: |
+      SELECT t.title_name, SUM(x.gross_amount_usd - x.platform_fee_usd) AS net_iap_revenue
+      FROM transactions AS x
+      JOIN titles AS t USING (title_id)
+      WHERE x.transaction_type = 'iap'
+        AND TIMEZONE('America/New_York', x.transaction_at) < TIMESTAMPTZ '2026-08-01 00:00:00+00'
+      GROUP BY 1
+      ORDER BY net_iap_revenue DESC
+    formats:
+      net_iap_revenue: currency
+
+  payer_contribution:
+    sql: |
+      WITH payer_revenue AS (
+        SELECT player_id, SUM(gross_amount_usd - platform_fee_usd) AS net_iap_revenue
+        FROM transactions
+        WHERE transaction_type = 'iap'
+          AND TIMEZONE('America/New_York', transaction_at) < TIMESTAMPTZ '2026-08-01 00:00:00+00'
+        GROUP BY player_id
+      ), ranked AS (
+        SELECT
+          player_id,
+          net_iap_revenue,
+          ROW_NUMBER() OVER (ORDER BY net_iap_revenue DESC, player_id) AS payer_rank,
+          COUNT(*) OVER () AS payer_count
+        FROM payer_revenue
+      )
+      SELECT
+        CASE WHEN payer_rank <= CEIL(payer_count * 0.10)
+          THEN 'Top 10% of IAP payers' ELSE 'Other IAP payers' END AS payer_group,
+        COUNT(*) AS payer_count,
+        SUM(net_iap_revenue) AS net_iap_revenue,
+        SUM(net_iap_revenue) / SUM(SUM(net_iap_revenue)) OVER () AS revenue_share
+      FROM ranked
+      GROUP BY 1
+      ORDER BY net_iap_revenue DESC
+    formats:
+      net_iap_revenue: currency
+      revenue_share: percent
+
+  payer_headlines:
+    sql: |
+      WITH payer_revenue AS (
+        SELECT player_id, SUM(gross_amount_usd - platform_fee_usd) AS net_iap_revenue
+        FROM transactions
+        WHERE transaction_type = 'iap'
+          AND TIMEZONE('America/New_York', transaction_at) < TIMESTAMPTZ '2026-08-01 00:00:00+00'
+        GROUP BY player_id
+      ), ranked AS (
+        SELECT
+          net_iap_revenue,
+          ROW_NUMBER() OVER (ORDER BY net_iap_revenue DESC) AS payer_rank,
+          COUNT(*) OVER () AS payer_count
+        FROM payer_revenue
+      )
+      SELECT
+        SUM(net_iap_revenue) AS net_iap_revenue,
+        SUM(CASE WHEN payer_rank <= CEIL(payer_count * 0.10) THEN net_iap_revenue ELSE 0 END)
+          / SUM(net_iap_revenue) AS top_decile_share
+      FROM ranked
+    formats:
+      net_iap_revenue: currency
+      top_decile_share: percent
+
+charts:
+  total_iap:
+    query: payer_headlines
+    type: kpi
+    value: net_iap_revenue
+    label: IAP Proceeds · Through July 2026
+
+  top_decile_share:
+    query: payer_headlines
+    type: kpi
+    value: top_decile_share
+    label: IAP Revenue from Top 10% of Payers
+
+  iap_trend:
+    query: monthly_iap
+    type: line
+    title: Monthly IAP Proceeds
+    subtitle: Gross IAP sales less storefront fees; refunds and chargebacks excluded
+    x: month
+    y: net_iap_revenue
+
+  iap_title_mix:
+    query: iap_by_title
+    type: bar
+    title: IAP Proceeds by Title
+    x: title_name
+    y: net_iap_revenue
+
+  payer_mix:
+    query: payer_contribution
+    type: bar
+    title: Net IAP Proceeds by Payer Group
+    subtitle: Top decile is the highest-spending 10% of players with an IAP
+    x: payer_group
+    y: revenue_share
+    tooltip: [payer_count, net_iap_revenue]
+
+  payer_table:
+    query: payer_contribution
+    type: table
+    title: Payer Group Detail
+
+rows:
+  - cols:
+      - total_iap
+      - top_decile_share
+  - iap_trend
+  - iap_title_mix
+  - payer_mix
+  - payer_table

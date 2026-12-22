@@ -15,3 +15,15 @@ Reports leadership keeps asking for:
 - payer concentration (how much of IAP revenue the top players account for)
 - retention by acquisition channel (organic vs paid social)
 - release health: crash rate and engagement around each release
+
+## dbt Charts
+
+The Jaffle Games dbt Charts project is configured in the `pt1c-02co2` organization under the `jaffle-games-csv-pt1c-co2` project on dbtcharts.com. It reads the committed CSV extracts in `data/` directly, so no warehouse connection or credential is needed.
+
+Boards:
+
+- `charts/portfolio-pulse.yml` — monthly active players and net revenue by title, plus net revenue by stream.
+- `charts/iap-concentration.yml` — IAP proceeds, title mix, and the top-decile payer share.
+- `charts/growth-and-release-health.yml` — D1/D7 retention by acquisition channel and session health around releases.
+
+Monthly portfolio results stop at July 2026. August is partial in the source extracts. Retention covers registration cohorts through July 28, 2026 so each cohort has a seven-day observation window. See each board's notes for metric definitions and limitations.
